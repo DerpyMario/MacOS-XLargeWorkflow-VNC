@@ -21,6 +21,11 @@ on:
           - vnc
           - rustdesk
           - both
+          - rdp
+      enable_rdp:
+        description: 'Also enable RDP with ClawTank (Apple silicon only)'
+        type: boolean
+        default: false
       vnc_auth:
         description: 'VNC authentication (legacy works with RealVNC/TigerVNC)'
         type: choice
@@ -29,7 +34,7 @@ on:
           - legacy
           - ard
       ngrok_region:
-        description: 'ngrok region (VNC only)'
+        description: 'ngrok region'
         type: choice
         default: us
         options: [us, eu, ap, au, sa, jp, in]
@@ -69,16 +74,33 @@ jobs:
           VNC_USER_PASSWORD: ${{ secrets.VNC_USER_PASSWORD }}
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
           RUSTDESK_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           missing=()
-          # Both backends run the desktop as the vncuser admin account, so its
-          # password is needed whichever one is selected.
-          [ -n "$VNC_USER_PASSWORD" ] || missing+=(VNC_USER_PASSWORD)
-          if [ "${{ inputs.backend }}" != rustdesk ]; then
-            [ -n "$NGROK_AUTH_TOKEN" ]  || missing+=(NGROK_AUTH_TOKEN)
+          BACKEND="${{ inputs.backend }}"
+          ENABLE_RDP="${{ inputs.enable_rdp }}"
+          RDP_ENABLED=false
+          if [ "$BACKEND" = rdp ] || [ "$ENABLE_RDP" = true ]; then
+            RDP_ENABLED=true
+          fi
+          if [ "$RDP_ENABLED" = true ] && [ "$(uname -m)" != arm64 ]; then
+            echo "::error::ClawTank RDP requires an Apple silicon runner (arm64)."
+            exit 1
+          fi
+          # VNC and RustDesk use vncuser; RDP uses the macOS console account.
+          if [ "$BACKEND" != rdp ]; then
+            [ -n "$VNC_USER_PASSWORD" ] || missing+=(VNC_USER_PASSWORD)
+          fi
+          if { [ "$BACKEND" != rustdesk ] && [ "$BACKEND" != rdp ]; } || [ "$RDP_ENABLED" = true ]; then
+            [ -n "$NGROK_AUTH_TOKEN" ] || missing+=(NGROK_AUTH_TOKEN)
+          fi
+          if [ "$BACKEND" != rustdesk ] && [ "$BACKEND" != rdp ]; then
             [ -n "$VNC_PASSWORD" ]      || missing+=(VNC_PASSWORD)
           fi
-          if [ "${{ inputs.backend }}" != vnc ]; then
+          if [ "$RDP_ENABLED" = true ]; then
+            [ -n "$RDP_PASSWORD" ]     || missing+=(RDP_PASSWORD)
+          fi
+          if [ "$BACKEND" != vnc ] && [ "$BACKEND" != rdp ]; then
             [ -n "$RUSTDESK_PASSWORD" ] || missing+=(RUSTDESK_PASSWORD)
           fi
           if [ ${#missing[@]} -gt 0 ]; then
@@ -88,7 +110,7 @@ jobs:
           fi
 
       - name: Set up screen sharing and permissions
-        if: inputs.backend != 'rustdesk'
+        if: inputs.backend != 'rustdesk' && inputs.backend != 'rdp'
         env:
           VNC_USER_PASSWORD: ${{ secrets.VNC_USER_PASSWORD }}
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
@@ -98,14 +120,14 @@ jobs:
 
       - name: Open the ngrok tunnel
         id: ngrok
-        if: inputs.backend != 'rustdesk'
+        if: inputs.backend != 'rustdesk' && inputs.backend != 'rdp'
         env:
           NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
         run: bash scripts/ngrok.sh "$NGROK_AUTH_TOKEN" "${{ inputs.ngrok_region }}" 5900
 
       - name: Set up RustDesk
         id: rustdesk
-        if: inputs.backend != 'vnc'
+        if: inputs.backend != 'vnc' && inputs.backend != 'rdp'
         env:
           RUSTDESK_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
           RUSTDESK_HOST: ${{ secrets.RUSTDESK_HOST }}
@@ -114,10 +136,24 @@ jobs:
           SESSION_MODE: ${{ inputs.session }}
         run: bash scripts/setup-rustdesk.sh "$RUSTDESK_PASSWORD" "$VNC_USER_PASSWORD"
 
+      - name: Set up ClawTank RDP
+        if: inputs.backend == 'rdp' || inputs.enable_rdp
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: bash scripts/setup-clawtank.sh
+
+      - name: Open the RDP ngrok tunnel
+        id: rdp_ngrok
+        if: inputs.backend == 'rdp' || inputs.enable_rdp
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+          NGROK_API_PORT: '4041'
+        run: bash scripts/ngrok.sh "$NGROK_AUTH_TOKEN" "${{ inputs.ngrok_region }}" 3389
+
       - name: Connection details
         run: |
           echo "=============================================================="
-          if [ "${{ inputs.backend }}" != rustdesk ]; then
+          if [ "${{ inputs.backend }}" != rustdesk ] && [ "${{ inputs.backend }}" != rdp ]; then
             echo " VNC over ngrok : ${{ steps.ngrok.outputs.address }}"
             echo " Screen Sharing : ${{ steps.ngrok.outputs.vnc_url }}"
             echo " Connect with   : VNC_PASSWORD secret (the VNC-only password)"
@@ -128,9 +164,14 @@ jobs:
               echo " Account        : vncuser  (VNC_USER_PASSWORD secret)"
             fi
           fi
-          if [ "${{ inputs.backend }}" != vnc ]; then
+          if [ "${{ inputs.backend }}" != vnc ] && [ "${{ inputs.backend }}" != rdp ]; then
             echo " RustDesk ID    : ${{ steps.rustdesk.outputs.rustdesk_id }}"
             echo " RustDesk pass  : RUSTDESK_PASSWORD secret"
+          fi
+          if [ "${{ inputs.backend }}" = rdp ] || [ "${{ inputs.enable_rdp }}" = true ]; then
+            echo " RDP address    : ${{ steps.rdp_ngrok.outputs.address }}"
+            echo " RDP username   : $(stat -f%Su /dev/console)"
+            echo " RDP password   : RDP_PASSWORD secret"
           fi
           echo "=============================================================="
 
@@ -158,12 +199,17 @@ jobs:
           end=$(( $(date +%s) + ${{ inputs.duration_minutes }} * 60 ))
           while [ "$(date +%s)" -lt "$end" ]; do
             left=$(( (end - $(date +%s)) / 60 ))
-            if [ "${{ inputs.backend }}" != rustdesk ]; then
+            if [ "${{ inputs.backend }}" != rustdesk ] && [ "${{ inputs.backend }}" != rdp ]; then
               echo "[$(date -u +%H:%M:%S)] ${left}m left -- vnc://${{ steps.ngrok.outputs.address }}"
               nc -z 127.0.0.1 5900 || echo "::warning::the VNC listener went away"
               pgrep -qx ngrok      || echo "::warning::the ngrok agent is no longer running"
-            else
+            fi
+            if [ "${{ inputs.backend }}" != vnc ] && [ "${{ inputs.backend }}" != rdp ]; then
               echo "[$(date -u +%H:%M:%S)] ${left}m left -- RustDesk ID ${{ steps.rustdesk.outputs.rustdesk_id }}"
+            fi
+            if [ "${{ inputs.backend }}" = rdp ] || [ "${{ inputs.enable_rdp }}" = true ]; then
+              echo "[$(date -u +%H:%M:%S)] ${left}m left -- RDP ${{ steps.rdp_ngrok.outputs.address }}"
+              nc -z 127.0.0.1 3389 || echo "::warning::the ClawTank RDP listener went away"
             fi
             sleep 360
           done

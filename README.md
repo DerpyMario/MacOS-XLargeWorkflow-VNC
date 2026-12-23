@@ -1,8 +1,8 @@
 # fastmac-gui
 
-> Get a MacOS desktop over VNC or RustDesk, for free, in around 5 minutes
+> Get a MacOS desktop over VNC, RustDesk, or optional RDP, for free
 
-This repo extends upon fastmac, enabling the built in MacOS VNC server, doing a hacky trick to set a VNC password and a new admin user account, and adds ngrok to your system to set up a tcp tunnel for VNC/Apple Screen Sharing. RustDesk is available as an alternative backend, and the setup pre-approves the macOS privacy permissions that otherwise leave you staring at a black screen.
+This repo extends upon fastmac, enabling the built in MacOS VNC server, doing a hacky trick to set a VNC password and a new admin user account, and adds ngrok to your system to set up a tcp tunnel for VNC/Apple Screen Sharing. RustDesk is available as an alternative backend. Optionally, ClawTank adds a native RDP server on Apple silicon runners.
 
 ## Quick start
 
@@ -11,12 +11,13 @@ This repo extends upon fastmac, enabling the built in MacOS VNC server, doing a 
 
   | Secret | Needed for | What it is |
   |---|---|---|
-  | `NGROK_AUTH_TOKEN` | VNC | your auth key from https://dashboard.ngrok.com/auth |
+  | `NGROK_AUTH_TOKEN` | VNC or RDP | your auth key from https://dashboard.ngrok.com/auth |
   | `VNC_USER_PASSWORD` | VNC | password for the "VNC User" (`vncuser`) account |
   | `VNC_PASSWORD` | VNC | the VNC-only password (**first 8 characters only** — a VNC protocol limit) |
   | `RUSTDESK_PASSWORD` | RustDesk | unattended access password |
   | `RUSTDESK_HOST` | RustDesk (optional) | self-hosted rendezvous/relay server |
   | `RUSTDESK_KEY` | RustDesk (optional) | public key for the self-hosted server |
+  | `RDP_PASSWORD` | ClawTank RDP | a strong password of at least 20 characters |
 
 * Run the workflow from **Actions → mac → Run workflow**. The workflow is
   `workflow_dispatch` only, so it never fires on a push and never burns minutes
@@ -29,13 +30,30 @@ page, so you don't have to dig through step output to find the tunnel address.
 
 | Input | Default | Notes |
 |---|---|---|
-| `runner` | `macos-26-intel` | also `macos-26`, `macos-15-intel`, `macos-15` |
-| `backend` | `vnc` | `vnc`, `rustdesk`, or `both` |
+| `runner` | `xcode-27` | also `macos-26-intel`, `macos-26`, `macos-15-intel`, `macos-15` |
+| `backend` | `vnc` | `vnc`, `rustdesk`, `both`, or `rdp` |
+| `enable_rdp` | `false` | also run ClawTank RDP alongside the selected backend |
 | `vnc_auth` | `legacy` | `legacy` works with any viewer; `ard` is Apple-only (see below) |
 | `ngrok_region` | `us` | `us`, `eu`, `ap`, `au`, `sa`, `jp`, `in` |
 | `duration_minutes` | `300` | how long to hold the machine open |
 | `session` | `login-window` | what the console shows when you connect (see below) |
 | `enable_tmate` | `false` | also opens a tmate shell, restricted to the actor |
+
+### ClawTank RDP
+
+Select `rdp` as the backend, or set `enable_rdp` to `true` to combine it with
+VNC and/or RustDesk. Use an Apple silicon runner (for example
+`macos-26` or `macos-15`; Intel runner images are not supported). The workflow
+downloads ClawTank 0.9.0, verifies its published SHA-256, configures the RDP
+server, and opens a second ngrok TCP tunnel on port 3389. Connect with the RDP
+address printed in the run summary, the macOS console username, and the
+`RDP_PASSWORD` secret.
+
+ClawTank normally limits connections to the local network. The workflow turns
+that restriction off so the ngrok tunnel can reach it. Use a unique,
+high-entropy `RDP_PASSWORD` and only share the public tunnel address with
+trusted clients. ClawTank still requires TLS/NLA authentication and rate-limits
+failed logins.
 
 ## The desktop account
 
