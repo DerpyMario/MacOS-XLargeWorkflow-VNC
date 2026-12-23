@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ngrok.sh <NGROK_AUTH_TOKEN> [REGION] [PORT]
 #
-# Installs ngrok, opens a TCP tunnel to the local VNC port and reports the
+# Installs ngrok, opens a TCP tunnel to a local service and reports the
 # public address on stdout, in the job summary and as a step output.
 
 set -uo pipefail
@@ -13,6 +13,7 @@ source ./common.sh
 NGROK_AUTH_TOKEN=${1:?NGROK_AUTH_TOKEN is required}
 REGION=${2:-us}
 PORT=${3:-5900}
+API_PORT=${NGROK_API_PORT:-4040}
 LOG=${NGROK_LOG:-/tmp/ngrok.log}
 
 if ! command -v ngrok >/dev/null 2>&1; then
@@ -38,12 +39,12 @@ ngrok config add-authtoken "$NGROK_AUTH_TOKEN" >/dev/null 2>&1 \
   || die "ngrok rejected the auth token"
 
 log "opening a TCP tunnel to port $PORT in region $REGION"
-nohup ngrok tcp "$PORT" --region "$REGION" --log stdout --log-format logfmt \
+nohup ngrok tcp "$PORT" --region "$REGION" --web-addr "127.0.0.1:$API_PORT" --log stdout --log-format logfmt \
   >"$LOG" 2>&1 &
 
 log "waiting for the tunnel to come up"
 for _ in $(seq 1 30); do
-  TUNNEL=$(curl -fsS http://127.0.0.1:4040/api/tunnels 2>/dev/null \
+  TUNNEL=$(curl -fsS "http://127.0.0.1:$API_PORT/api/tunnels" 2>/dev/null \
     | jq -r '.tunnels[0].public_url // empty' 2>/dev/null)
   [ -n "${TUNNEL:-}" ] && break
   sleep 2
@@ -71,12 +72,24 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
   } >> "$GITHUB_OUTPUT"
 fi
 
-summary "### VNC over ngrok"
+if [ "$PORT" = 3389 ]; then
+  summary "### RDP over ngrok"
+else
+  summary "### VNC over ngrok"
+fi
 summary ""
-summary "| | |"
-summary "|---|---|"
-summary "| Address | \`$ADDRESS\` |"
-summary "| Screen Sharing / RealVNC | \`vnc://$ADDRESS\` |"
-summary "| Username | \`${VNC_USER:-vncuser}\` (with the \`VNC_USER_PASSWORD\` secret) |"
-summary "| VNC-only password | the \`VNC_PASSWORD\` secret |"
+if [ "$PORT" = 3389 ]; then
+  summary "| | |"
+  summary "|---|---|"
+  summary "| RDP address | \`$ADDRESS\` |"
+  summary "| Username | macOS console user |"
+  summary "| Password | the \`RDP_PASSWORD\` secret |"
+else
+  summary "| | |"
+  summary "|---|---|"
+  summary "| Address | \`$ADDRESS\` |"
+  summary "| Screen Sharing / RealVNC | \`vnc://$ADDRESS\` |"
+  summary "| Username | \`${VNC_USER:-vncuser}\` (with the \`VNC_USER_PASSWORD\` secret) |"
+  summary "| VNC-only password | the \`VNC_PASSWORD\` secret |"
+fi
 summary ""
